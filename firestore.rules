@@ -1,0 +1,639 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+    function isSignedIn() { return request.auth != null; }
+    function isThisUser(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isAdmin() { return isSignedIn() && request.auth.token.admin == true; }
+
+    function nonEmptyString(x) { return x is string && x.size() > 0; }
+    function nonNegInt(x) { return x is int && x >= 0; }
+
+    // Convenience: allow null or string (used for optional string fields)
+    function isNullOrString(x) { return x == null || x is string; }
+
+    /**
+     * Robust timestamp checker that DOES NOT block serverTimestamp().
+     * Accepts:
+     * - null
+     * - any timestamp
+     * - serverTimestamp() transform sentinels (often map/list-like in rules)
+     */
+    function isServerTs(x) {
+      return x == null
+        || x is timestamp
+        || x is map
+        || x is list;
+    }
+
+    function validHandle(h) {
+      return h is string && h.matches('^[a-z0-9_]{3,20}$');
+    }
+
+    function validDob(dob) {
+      return dob is timestamp
+        && dob <= request.time
+        && (request.time.toMillis() - dob.toMillis()) >= 13 * 31557600000
+        && (request.time.toMillis() - dob.toMillis()) <= 120 * 31557600000;
+    }
+
+    function validStoragePath(p) {
+      return isSignedIn()
+        && p is string
+        && p.matches('^/?(.*/)?users/' + request.auth.uid + '/memos/[^/]+\\.(m4a|wav)$');
+    }
+
+    function isOwnerForCreate() {
+      return isSignedIn() && request.resource.data.userUid == request.auth.uid;
+    }
+
+    function isOwnerExisting() {
+      return isSignedIn() && resource.data.userUid == request.auth.uid;
+    }
+
+    // ---------- Blocking ----------
+    // Data model: /users/{uid}/blocked/{otherUid} { blocked: true, ts: serverTimestamp() }
+    // IMPORTANT: We intentionally do NOT change public read rules for feeds/search (query-safe).
+    // Blocking is enforced on interaction writes (follow/like) and in UI.
+    function blockPath(a, b) {
+      return /databases/$(database)/documents/users/$(a)/blocked/$(b);
+    }
+
+    function isBlockedBy(a, b) {
+      return exists(blockPath(a, b));
+    }
+
+    function isEitherBlocked(a, b) {
+      return isBlockedBy(a, b) || isBlockedBy(b, a);
+    }
+
+    function memoOwnerUid(memoId) {
+      return get(/databases/$(database)/documents/memos/$(memoId)).data.userUid;
+    }
+
+    // helper: who owns a comment (for reply/like checks)
+    function commentOwnerUid(memoId, commentId) {
+      return get(/databases/$(database)/documents/memos/$(memoId)/comments/$(commentId)).data.userUid;
+    }
+
+    // helper: can the current user "see" a memo (for reads of comments/replies)
+    function memoIsReadable(memoId) {
+      return get(/databases/$(database)/documents/memos/$(memoId)).data.visibility == 'public'
+          || get(/databases/$(database)/documents/memos/$(memoId)).data.visibility == null
+          || (isSignedIn() && memoOwnerUid(memoId) == request.auth.uid);
+    }
+
+    // helper: can the current user interact with a memo (comment/reply/like)
+    // Public memos: anyone signed-in (unless blocked).
+    // Private memos: only owner.
+    function memoIsInteractable(memoId) {
+      return get(/databases/$(database)/documents/memos/$(memoId)).data.visibility == 'public'
+          || get(/databases/$(database)/documents/memos/$(memoId)).data.visibility == null
+          || (isSignedIn() && memoOwnerUid(memoId) == request.auth.uid);
+    }
+
+    // ---------- Public profiles: /users/{uid} ----------
+    function validPublicProfileCreate(data) {
+      return data.keys().hasOnly(['displayName','handle','bio','avatarUrl','createdAt','accentHex'])
+        && nonEmptyString(data.displayName)
+        && validHandle(data.handle)
+        && isNullOrString(data.bio)
+        && isNullOrString(data.avatarUrl)
+        && isNullOrString(data.accentHex)
+        && isServerTs(data.createdAt);
+    }
+
+    /**
+     * FIXED: only validate optional field types if that field is being changed.
+     * This prevents legacy docs (e.g., accentHex stored as number) from blocking updates to displayName/bio/avatarUrl.
+     */
+    function validPublicProfileUpdate(newData, oldData) {
+      let changed = newData.diff(oldData).changedKeys();
+
+      return nonEmptyString(newData.displayName)
+        // immutables:
+        && newData.createdAt == oldData.createdAt
+
+        // Only validate handle if it's being changed
+        && (!changed.hasAny(['handle']) || validHandle(newData.handle))
+
+        // Only validate optional type constraints if those fields are being changed
+        && (!changed.hasAny(['bio']) || isNullOrString(newData.bio))
+        && (!changed.hasAny(['avatarUrl']) || isNullOrString(newData.avatarUrl))
+        && (!changed.hasAny(['accentHex']) || isNullOrString(newData.accentHex));
+    }
+
+    // ---------- Voice memos ----------
+    match /memos/{memoId} {
+      allow read: if resource.data.visibility == 'public'
+               || resource.data.visibility == null
+               || (isSignedIn() && resource.data.userUid == request.auth.uid);
+
+      allow create: if isOwnerForCreate()
+        && request.resource.data.keys().hasOnly([
+            'displayName','handle','title','description',
+            'durationSec','accentHex','likes','createdAt',
+            'userUid','audioUrl','visibility','storagePath'
+          ])
+        && nonEmptyString(request.resource.data.displayName)
+        && nonEmptyString(request.resource.data.handle)
+        && nonEmptyString(request.resource.data.title)
+        && (request.resource.data.description == null || request.resource.data.description is string)
+        && nonEmptyString(request.resource.data.audioUrl)
+        && isNullOrString(request.resource.data.accentHex)
+        && (request.resource.data.durationSec is int
+            && request.resource.data.durationSec >= 1
+            && request.resource.data.durationSec <= 600)
+        && request.resource.data.likes == 0
+        && isServerTs(request.resource.data.createdAt)
+        && (request.resource.data.visibility in ['public','private'])
+        && validStoragePath(request.resource.data.storagePath);
+
+      allow update: if (
+          isSignedIn()
+          && !isEitherBlocked(request.auth.uid, resource.data.userUid)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['likes'])
+          && nonNegInt(request.resource.data.likes)
+          && (
+                request.resource.data.likes == resource.data.likes + 1 ||
+                request.resource.data.likes == resource.data.likes - 1 ||
+                request.resource.data.likes == resource.data.likes
+             )
+        )
+        || (
+          isOwnerExisting()
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['title','description','visibility','accentHex'])
+          && nonEmptyString(request.resource.data.title)
+          && (request.resource.data.description == null || request.resource.data.description is string)
+          && (request.resource.data.visibility in ['public','private'])
+          && isNullOrString(request.resource.data.accentHex)
+        );
+
+      allow delete: if isOwnerExisting();
+    }
+
+    // ---------- Comments on memos (with likes + replies) ----------
+    // Comment doc schema:
+    // { memoId, userUid, text, likes, createdAt, editedAt? }
+    //
+    // Reply doc schema (single flat thread):
+    // { memoId, commentId, userUid, text, replyToHandle?, likes, createdAt, editedAt? }
+    //
+    // Like markers (per user):
+    // /userLikes/{uid}/comments/{memoId_commentId}
+    // /userLikes/{uid}/replies/{memoId_commentId_replyId}
+    match /memos/{memoId}/comments/{commentId} {
+
+      // Read comments if memo readable (same behavior as before)
+      allow read: if memoIsReadable(memoId);
+
+      // Create comment (NOW includes likes)
+      allow create: if isSignedIn()
+        && memoIsInteractable(memoId)
+        && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+        && request.resource.data.keys().hasOnly(['memoId','userUid','text','likes','createdAt','editedAt'])
+        && request.resource.data.memoId == memoId
+        && request.resource.data.userUid == request.auth.uid
+        && (request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 1000)
+        && request.resource.data.likes == 0
+        && isServerTs(request.resource.data.createdAt)
+        && isServerTs(request.resource.data.editedAt);
+
+      // Update comment:
+      // (A) Edit by author -> text + editedAt
+      // (B) Like-count bump -> likes only (+1/-1/unchanged) & blocking enforced
+      allow update: if (
+          // (B) Likes
+          isSignedIn()
+          && memoIsInteractable(memoId)
+          && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['likes'])
+          && nonNegInt(request.resource.data.likes)
+          && (
+                request.resource.data.likes == resource.data.likes + 1 ||
+                request.resource.data.likes == resource.data.likes - 1 ||
+                request.resource.data.likes == resource.data.likes
+             )
+        )
+        || (
+          // (A) Edit
+          isSignedIn()
+          && resource.data.userUid == request.auth.uid
+          && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['text','editedAt'])
+          && request.resource.data.memoId == resource.data.memoId
+          && request.resource.data.userUid == resource.data.userUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && (request.resource.data.text is string
+              && request.resource.data.text.size() > 0
+              && request.resource.data.text.size() <= 1000)
+          && isServerTs(request.resource.data.editedAt)
+        );
+
+      // Delete comment (same as before)
+      allow delete: if isAdmin()
+        || (isSignedIn() && resource.data.userUid == request.auth.uid)
+        || (isSignedIn() && memoOwnerUid(memoId) == request.auth.uid);
+
+      // ---------- Comment liker identities ----------
+      // /memos/{memoId}/comments/{commentId}/likers/{likerUid} { ts: serverTimestamp() }
+      match /likers/{likerUid} {
+        // Liker can read their own marker; comment owner (and memo owner) can read all likers.
+        allow read: if isSignedIn()
+          && (request.auth.uid == likerUid
+              || commentOwnerUid(memoId, commentId) == request.auth.uid
+              || memoOwnerUid(memoId) == request.auth.uid);
+
+        // Only the liker can create/update/delete their own marker.
+        allow create: if isSignedIn()
+          && request.auth.uid == likerUid
+          && memoIsInteractable(memoId)
+          && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+          && !isEitherBlocked(likerUid, commentOwnerUid(memoId, commentId))
+          && request.resource.data.keys().hasOnly(['ts'])
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isSignedIn()
+          && request.auth.uid == likerUid
+          && memoIsInteractable(memoId)
+          && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+          && !isEitherBlocked(likerUid, commentOwnerUid(memoId, commentId))
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+          && isServerTs(request.resource.data.ts);
+
+        // Allow deleting even if blocked (lets users clean up state).
+        allow delete: if isSignedIn() && request.auth.uid == likerUid;
+      }
+
+      // ---------- Replies subcollection ----------
+      match /replies/{replyId} {
+        // Read replies if memo readable
+        allow read: if memoIsReadable(memoId);
+
+        // Create reply:
+        // - signed in
+        // - memo interactable (public, or owner on private)
+        // - not blocked either way with memo owner
+        // - not blocked either way with comment owner (so you can't reply into a thread where either blocked)
+        // - likes starts at 0
+        // - replyToHandle optional string (your "@handle" UX can live in text; this is just metadata)
+        allow create: if isSignedIn()
+          && memoIsInteractable(memoId)
+          && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+          && !isEitherBlocked(request.auth.uid, commentOwnerUid(memoId, commentId))
+          && request.resource.data.keys().hasOnly([
+              'memoId','commentId','userUid','text','replyToHandle','replyToUid','replyToReplyId','likes','createdAt','editedAt'
+            ])
+          && request.resource.data.memoId == memoId
+          && request.resource.data.commentId == commentId
+          && request.resource.data.userUid == request.auth.uid
+          && (request.resource.data.text is string
+              && request.resource.data.text.size() > 0
+              && request.resource.data.text.size() <= 1000)
+          && isNullOrString(request.resource.data.replyToHandle)
+          && isNullOrString(request.resource.data.replyToUid)
+          && isNullOrString(request.resource.data.replyToReplyId)
+          && request.resource.data.likes == 0
+          && isServerTs(request.resource.data.createdAt)
+          && isServerTs(request.resource.data.editedAt);
+
+        // Update reply:
+        // (B) Like-count bump -> likes only (+1/-1/unchanged)
+        // (A) Edit by author -> text + editedAt
+        allow update: if (
+            // (B) Likes
+            isSignedIn()
+            && memoIsInteractable(memoId)
+            && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+            && !isEitherBlocked(request.auth.uid, commentOwnerUid(memoId, commentId))
+            && request.resource.data.diff(resource.data).changedKeys().hasOnly(['likes'])
+            && nonNegInt(request.resource.data.likes)
+            && (
+                  request.resource.data.likes == resource.data.likes + 1 ||
+                  request.resource.data.likes == resource.data.likes - 1 ||
+                  request.resource.data.likes == resource.data.likes
+               )
+          )
+          || (
+            // (A) Edit
+            isSignedIn()
+            && resource.data.userUid == request.auth.uid
+            && !isEitherBlocked(request.auth.uid, memoOwnerUid(memoId))
+            && request.resource.data.diff(resource.data).changedKeys().hasOnly(['text','editedAt'])
+            && request.resource.data.memoId == resource.data.memoId
+            && request.resource.data.commentId == resource.data.commentId
+            && request.resource.data.userUid == resource.data.userUid
+            && request.resource.data.createdAt == resource.data.createdAt
+            && (request.resource.data.text is string
+                && request.resource.data.text.size() > 0
+                && request.resource.data.text.size() <= 1000)
+            && isServerTs(request.resource.data.editedAt)
+          );
+
+        // Delete reply:
+        // - reply author
+        // - memo owner (moderation)
+        // - admin
+        allow delete: if isAdmin()
+          || (isSignedIn() && resource.data.userUid == request.auth.uid)
+          || (isSignedIn() && memoOwnerUid(memoId) == request.auth.uid);
+
+        // ---------- Reply liker identities ----------
+        // /memos/{memoId}/comments/{commentId}/replies/{replyId}/likers/{likerUid} { ts: serverTimestamp() }
+        match /likers/{likerUid} {
+          function replyOwnerUid(mId, cId, rId) {
+            return get(/databases/$(database)/documents/memos/$(mId)/comments/$(cId)/replies/$(rId)).data.userUid;
+          }
+
+          // Liker can read their own marker; reply owner (and memo owner) can read all likers.
+          allow read: if isSignedIn()
+            && (request.auth.uid == likerUid
+                || replyOwnerUid(memoId, commentId, replyId) == request.auth.uid
+                || memoOwnerUid(memoId) == request.auth.uid);
+
+          allow create: if isSignedIn()
+            && request.auth.uid == likerUid
+            && memoIsInteractable(memoId)
+            && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+            && !isEitherBlocked(likerUid, commentOwnerUid(memoId, commentId))
+            && request.resource.data.keys().hasOnly(['ts'])
+            && isServerTs(request.resource.data.ts);
+
+          allow update: if isSignedIn()
+            && request.auth.uid == likerUid
+            && memoIsInteractable(memoId)
+            && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+            && !isEitherBlocked(likerUid, commentOwnerUid(memoId, commentId))
+            && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+            && isServerTs(request.resource.data.ts);
+
+          // Allow deleting even if blocked (lets users clean up state).
+          allow delete: if isSignedIn() && request.auth.uid == likerUid;
+        }
+      }
+    }
+
+    // ---------- Per-user like markers ----------
+    match /userLikes/{uid}/memos/{memoId} {
+      allow read: if isThisUser(uid);
+
+      allow create: if isThisUser(uid)
+        && !isEitherBlocked(uid, memoOwnerUid(memoId))
+        && request.resource.data.keys().hasOnly(['liked','ts'])
+        && request.resource.data.liked == true
+        && isServerTs(request.resource.data.ts);
+
+      allow update: if isThisUser(uid)
+        && !isEitherBlocked(uid, memoOwnerUid(memoId))
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+        && request.resource.data.liked == resource.data.liked
+        && request.resource.data.liked == true
+        && isServerTs(request.resource.data.ts);
+
+      // Allow deleting even if blocked (lets users clean up state).
+      allow delete: if isThisUser(uid);
+    }
+
+    // NEW: Per-user comment like markers
+    // DocId suggestion: `${memoId}_${commentId}` (string). Rules only enforce scope & blocking.
+    match /userLikes/{uid}/comments/{commentKey} {
+      allow read: if isThisUser(uid);
+
+      allow create: if isThisUser(uid)
+        && request.resource.data.keys().hasOnly(['liked','ts','memoId','commentId'])
+        && request.resource.data.liked == true
+        && nonEmptyString(request.resource.data.memoId)
+        && nonEmptyString(request.resource.data.commentId)
+        && !isEitherBlocked(uid, memoOwnerUid(request.resource.data.memoId))
+        && isServerTs(request.resource.data.ts);
+
+      allow update: if isThisUser(uid)
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+        && request.resource.data.liked == resource.data.liked
+        && request.resource.data.liked == true
+        && request.resource.data.memoId == resource.data.memoId
+        && request.resource.data.commentId == resource.data.commentId
+        && !isEitherBlocked(uid, memoOwnerUid(request.resource.data.memoId))
+        && isServerTs(request.resource.data.ts);
+
+      allow delete: if isThisUser(uid);
+    }
+
+    // NEW: Per-user reply like markers
+    // DocId suggestion: `${memoId}_${commentId}_${replyId}`.
+    match /userLikes/{uid}/replies/{replyKey} {
+      allow read: if isThisUser(uid);
+
+      allow create: if isThisUser(uid)
+        && request.resource.data.keys().hasOnly(['liked','ts','memoId','commentId','replyId'])
+        && request.resource.data.liked == true
+        && nonEmptyString(request.resource.data.memoId)
+        && nonEmptyString(request.resource.data.commentId)
+        && nonEmptyString(request.resource.data.replyId)
+        && !isEitherBlocked(uid, memoOwnerUid(request.resource.data.memoId))
+        && isServerTs(request.resource.data.ts);
+
+      allow update: if isThisUser(uid)
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+        && request.resource.data.liked == resource.data.liked
+        && request.resource.data.liked == true
+        && request.resource.data.memoId == resource.data.memoId
+        && request.resource.data.commentId == resource.data.commentId
+        && request.resource.data.replyId == resource.data.replyId
+        && !isEitherBlocked(uid, memoOwnerUid(request.resource.data.memoId))
+        && isServerTs(request.resource.data.ts);
+
+      allow delete: if isThisUser(uid);
+    }
+
+    // ---------- Per-memo liker identities ----------
+    match /memos/{memoId}/likers/{likerUid} {
+      // Liker can read their own marker; memo owner can read all likers for their memo.
+      allow read: if isSignedIn()
+        && (request.auth.uid == likerUid
+            || get(/databases/$(database)/documents/memos/$(memoId)).data.userUid == request.auth.uid);
+
+      // Only the liker can create/update/delete their own doc.
+      allow create: if isSignedIn()
+        && request.auth.uid == likerUid
+        && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+        && request.resource.data.keys().hasOnly(['ts'])
+        && isServerTs(request.resource.data.ts);
+
+      allow update: if isSignedIn()
+        && request.auth.uid == likerUid
+        && !isEitherBlocked(likerUid, memoOwnerUid(memoId))
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+        && isServerTs(request.resource.data.ts);
+
+      // Allow deleting even if blocked (lets users clean up state).
+      allow delete: if isSignedIn() && request.auth.uid == likerUid;
+    }
+
+    // ---------- Public user profiles & following ----------
+    match /users/{uid} {
+      allow read: if true;
+
+      allow create: if isThisUser(uid)
+        && validPublicProfileCreate(request.resource.data);
+
+      allow update: if isThisUser(uid)
+        && request.resource.data.diff(resource.data).changedKeys()
+             .hasOnly(['displayName','handle','bio','avatarUrl','accentHex'])
+        && validPublicProfileUpdate(request.resource.data, resource.data);
+
+      allow delete: if isThisUser(uid);
+
+      // Block list (private to the owner)
+      match /blocked/{otherUid} {
+        // Owner can list/read their blocked set; the blocked user may read only their own doc
+        // (direct doc lookup) to determine if they've been blocked.
+        allow read: if isThisUser(uid) || (isSignedIn() && request.auth.uid == otherUid);
+
+        allow create: if isThisUser(uid)
+          && otherUid != uid
+          && request.resource.data.keys().hasOnly(['blocked','ts'])
+          && request.resource.data.blocked == true
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isThisUser(uid)
+          && otherUid != uid
+          && request.resource.data.keys().hasOnly(['blocked','ts'])
+          && request.resource.data.blocked == true
+          && isServerTs(request.resource.data.ts);
+
+        allow delete: if isThisUser(uid);
+      }
+
+      match /following/{authorUid} {
+        allow read: if true;
+
+        allow create: if isThisUser(uid)
+          && !isEitherBlocked(uid, authorUid)
+          && request.resource.data.keys().hasOnly(['following','ts'])
+          && request.resource.data.following == true
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isThisUser(uid)
+          && !isEitherBlocked(uid, authorUid)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+          && request.resource.data.following == resource.data.following
+          && request.resource.data.following == true
+          && isServerTs(request.resource.data.ts);
+
+        // Allow delete even if blocked (lets users unfollow).
+        allow delete: if isThisUser(uid);
+      }
+
+      match /followers/{followerUid} {
+        allow read: if true;
+
+        allow create: if isSignedIn()
+          && request.auth.uid == followerUid
+          && !isEitherBlocked(uid, followerUid)
+          && request.resource.data.keys().hasOnly(['follower','ts'])
+          && request.resource.data.follower == true
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isSignedIn()
+          && request.auth.uid == followerUid
+          && !isEitherBlocked(uid, followerUid)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+          && request.resource.data.follower == resource.data.follower
+          && request.resource.data.follower == true
+          && isServerTs(request.resource.data.ts);
+
+        allow delete: if isSignedIn() && request.auth.uid == followerUid;
+      }
+
+      // ---------- Per-user comment/reply references (for notifications) ----------
+      // /users/{uid}/commentRefs/{memoId_commentId} { memoId, commentId, ts }
+      match /commentRefs/{commentKey} {
+        allow read: if isThisUser(uid);
+
+        allow create: if isThisUser(uid)
+          && request.resource.data.keys().hasOnly(['memoId','commentId','ts'])
+          && nonEmptyString(request.resource.data.memoId)
+          && nonEmptyString(request.resource.data.commentId)
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isThisUser(uid)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+          && request.resource.data.memoId == resource.data.memoId
+          && request.resource.data.commentId == resource.data.commentId
+          && isServerTs(request.resource.data.ts);
+
+        allow delete: if isThisUser(uid);
+      }
+
+      // /users/{uid}/replyRefs/{memoId_commentId_replyId} { memoId, commentId, replyId, ts }
+      match /replyRefs/{replyKey} {
+        allow read: if isThisUser(uid);
+
+        allow create: if isThisUser(uid)
+          && request.resource.data.keys().hasOnly(['memoId','commentId','replyId','ts'])
+          && nonEmptyString(request.resource.data.memoId)
+          && nonEmptyString(request.resource.data.commentId)
+          && nonEmptyString(request.resource.data.replyId)
+          && isServerTs(request.resource.data.ts);
+
+        allow update: if isThisUser(uid)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(['ts'])
+          && request.resource.data.memoId == resource.data.memoId
+          && request.resource.data.commentId == resource.data.commentId
+          && request.resource.data.replyId == resource.data.replyId
+          && isServerTs(request.resource.data.ts);
+
+        allow delete: if isThisUser(uid);
+      }
+    }
+
+    // ---------- Private per-user doc ----------
+    match /usersPrivate/{uid} {
+      allow read: if isThisUser(uid) || isAdmin();
+
+      allow create: if (isThisUser(uid) || isAdmin())
+        && request.resource.data.keys().hasOnly(['dob','createdAt'])
+        && (request.resource.data.dob == null || validDob(request.resource.data.dob))
+        && isServerTs(request.resource.data.createdAt);
+
+      allow update: if (isThisUser(uid) || isAdmin())
+        && request.resource.data.keys().hasOnly(['dob','createdAt'])
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+             (resource.data.dob == null
+               && request.resource.data.dob != null
+               && validDob(request.resource.data.dob))
+             ||
+             (resource.data.dob != null
+               && request.resource.data.dob == resource.data.dob)
+           );
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Reports ----------
+    match /reports/{reportId} {
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['reporterUid','targetPath','reason','message','createdAt'])
+        && request.resource.data.reporterUid == request.auth.uid
+        && nonEmptyString(request.resource.data.targetPath)
+        && nonEmptyString(request.resource.data.reason)
+        && (request.resource.data.message == null || request.resource.data.message is string)
+        && isServerTs(request.resource.data.createdAt);
+
+      allow read: if isSignedIn()
+        && (isAdmin() || resource.data.reporterUid == request.auth.uid);
+
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------- Default deny ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

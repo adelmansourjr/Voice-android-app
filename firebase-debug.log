@@ -1,0 +1,72 @@
+[debug] [2025-12-22T22:49:17.975Z] ----------------------------------------------------------------------
+[debug] [2025-12-22T22:49:17.976Z] Command:       /usr/local/bin/node /Users/adelmansour/.npm/_npx/7750544ccf494d8b/node_modules/.bin/firebase deploy --only firestore:rules --project voice-dev-a4560 --debug
+[debug] [2025-12-22T22:49:17.976Z] CLI Version:   15.1.0
+[debug] [2025-12-22T22:49:17.976Z] Platform:      darwin
+[debug] [2025-12-22T22:49:17.976Z] Node Version:  v22.13.1
+[debug] [2025-12-22T22:49:17.976Z] Time:          Tue Dec 23 2025 00:49:17 GMT+0200 (Eastern European Standard Time)
+[debug] [2025-12-22T22:49:17.976Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2025-12-22T22:49:17.977Z] >>> [apiv2][query] GET https://firebase-public.firebaseio.com/cli.json [none]
+[debug] [2025-12-22T22:49:18.810Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2025-12-22T22:49:18.896Z] Running auto auth
+[debug] [2025-12-22T22:49:18.896Z] [iam] checking project voice-dev-a4560 for permissions ["datastore.indexes.create","datastore.indexes.delete","datastore.indexes.list","datastore.indexes.update","firebase.projects.get"]
+[debug] [2025-12-22T22:49:18.897Z] No OAuth tokens found
+[debug] [2025-12-22T22:49:18.897Z] >>> [apiv2][query] POST https://cloudresourcemanager.googleapis.com/v1/projects/voice-dev-a4560:testIamPermissions [none]
+[debug] [2025-12-22T22:49:18.897Z] >>> [apiv2][(partial)header] POST https://cloudresourcemanager.googleapis.com/v1/projects/voice-dev-a4560:testIamPermissions x-goog-quota-user=projects/voice-dev-a4560
+[debug] [2025-12-22T22:49:18.897Z] >>> [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/voice-dev-a4560:testIamPermissions {"permissions":["datastore.indexes.create","datastore.indexes.delete","datastore.indexes.list","datastore.indexes.update","firebase.projects.get"]}
+[debug] [2025-12-22T22:49:19.126Z] <<< [apiv2][status] GET https://firebase-public.firebaseio.com/cli.json 200
+[debug] [2025-12-22T22:49:19.127Z] <<< [apiv2][body] GET https://firebase-public.firebaseio.com/cli.json {"cloudBuildErrorAfter":1594252800000,"cloudBuildWarnAfter":1590019200000,"defaultNode10After":1594252800000,"minVersion":"3.0.5","node8DeploysDisabledAfter":1613390400000,"node8RuntimeDisabledAfter":1615809600000,"node8WarnAfter":1600128000000}
+[debug] [2025-12-22T22:49:19.162Z] <<< [apiv2][status] POST https://cloudresourcemanager.googleapis.com/v1/projects/voice-dev-a4560:testIamPermissions 200
+[debug] [2025-12-22T22:49:19.162Z] <<< [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/voice-dev-a4560:testIamPermissions {}
+[debug] [2025-12-22T22:49:19.162Z] [iam] error while checking permissions, command may fail: Authorization failed. This account is missing the following required permissions on project voice-dev-a4560:
+
+  datastore.indexes.create
+  datastore.indexes.delete
+  datastore.indexes.list
+  datastore.indexes.update
+  firebase.projects.get
+[info] 
+[info] === Deploying to 'voice-dev-a4560'...
+[info] 
+[info] i  deploying firestore 
+[info] i  firestore: ensuring required API firestore.googleapis.com is enabled... 
+[debug] [2025-12-22T22:49:19.165Z] No OAuth tokens found
+[debug] [2025-12-22T22:49:19.165Z] >>> [apiv2][query] GET https://serviceusage.googleapis.com/v1/projects/voice-dev-a4560/services/firestore.googleapis.com [none]
+[debug] [2025-12-22T22:49:19.165Z] >>> [apiv2][(partial)header] GET https://serviceusage.googleapis.com/v1/projects/voice-dev-a4560/services/firestore.googleapis.com x-goog-quota-user=projects/voice-dev-a4560
+[debug] [2025-12-22T22:49:19.771Z] <<< [apiv2][status] GET https://serviceusage.googleapis.com/v1/projects/voice-dev-a4560/services/firestore.googleapis.com 403
+[debug] [2025-12-22T22:49:19.771Z] <<< [apiv2][body] GET https://serviceusage.googleapis.com/v1/projects/voice-dev-a4560/services/firestore.googleapis.com [omitted]
+[error] 
+[error] Error: Request to https://serviceusage.googleapis.com/v1/projects/voice-dev-a4560/services/firestore.googleapis.com had HTTP Error: 403, Project '174421893011' not found or permission denied.
+Help Token: Aa5MgsuouDROp3MelwRixFsBqTiyBasmKhJo2zT3FwLb573hDopTEXSLv1caCDYsG1MoQ1mIHP4TZQvXlGcpa14co-ObW3ByCiaaPFjmyKUIKDZk
+[debug] [2025-12-22T22:49:19.772Z] Error Context: {
+  "body": {
+    "error": {
+      "code": 403,
+      "message": "Project '174421893011' not found or permission denied.\nHelp Token: Aa5MgsuouDROp3MelwRixFsBqTiyBasmKhJo2zT3FwLb573hDopTEXSLv1caCDYsG1MoQ1mIHP4TZQvXlGcpa14co-ObW3ByCiaaPFjmyKUIKDZk",
+      "status": "PERMISSION_DENIED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.PreconditionFailure",
+          "violations": [
+            {
+              "type": "googleapis.com",
+              "subject": "?error_code=210002&type=Project&resource_id=174421893011"
+            }
+          ]
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "RESOURCES_NOT_FOUND",
+          "domain": "serviceusage.googleapis.com",
+          "metadata": {
+            "type": "Project",
+            "resource_id": "174421893011"
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "statusCode": 403
+  }
+}

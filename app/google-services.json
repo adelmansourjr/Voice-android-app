@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "742644945382",
+    "project_id": "voice-app-2e0a5",
+    "storage_bucket": "voice-app-2e0a5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:742644945382:android:1862340b8f745f02d9c627",
+        "android_client_info": {
+          "package_name": "com.example.voice"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCVTjj3Fjv201SDn7hnsQfcGMOqeotX9us"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
